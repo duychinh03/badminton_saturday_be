@@ -62,7 +62,16 @@ function makeBotSlot(level, slotIdx, usedNames = new Set()) {
 }
 
 function publicPlayer(p) {
-  return { userId: p.userId, name: p.name, avatarUrl: p.avatarUrl, rating: p.rating, status: p.status, guest: p.kind === 'GameGuest', gear: p.gear || shop.STARTER };
+  return {
+    userId: p.userId,
+    name: p.name,
+    avatarUrl: p.avatarUrl,
+    rating: p.rating,
+    status: p.status,
+    matchId: p.status === 'match' ? p.matchId : null,
+    guest: p.kind === 'GameGuest',
+    gear: p.gear || shop.STARTER,
+  };
 }
 
 function broadcastLobby() {
@@ -70,7 +79,8 @@ function broadcastLobby() {
   lobbyTimer = setTimeout(() => {
     lobbyTimer = null;
     const list = [...players.values()].filter((p) => p.connected).map(publicPlayer);
-    nsp.to('lobby').emit('lobby', { players: list, queue: queue.length, matches: matches.size });
+    const liveMatches = [...matches.values()].filter((m) => m.phase !== 'over').map((m) => m.summary());
+    nsp.to('lobby').emit('lobby', { players: list, queue: queue.length, matches: liveMatches.length, liveMatches });
   }, 300);
 }
 
@@ -78,6 +88,20 @@ function setStatus(p, status, matchId = null) {
   p.status = status;
   p.matchId = matchId;
   broadcastLobby();
+}
+
+function leaveSpectating(p, { keepStatus = false } = {}) {
+  if (!p?.spectateMatchId) {
+    if (!keepStatus && p?.status === 'spectate') setStatus(p, 'idle');
+    return;
+  }
+  const m = matches.get(p.spectateMatchId);
+  p.spectateMatchId = null;
+  if (m) {
+    m.removeSpectator(p, { keepStatus });
+  } else if (!keepStatus && p.status === 'spectate') {
+    setStatus(p, 'idle');
+  }
 }
 
 // Free for a challenge: idle, or hosting a room (the room closes when a match starts).
@@ -226,7 +250,111 @@ class Match {
     this.rematch = new Set();
     this.result = null;
     this.revives = new Map(); // `${playerIdx}:${gameNo}` -> used
+    this.spectators = new Map(); // userId -> player record
+    this.startedAt = Date.now();
+    this.flightSentAt = 0;
     matches.set(this.id, this);
+  }
+
+  summary() {
+    return {
+      id: this.id,
+      matchType: this.matchType,
+      format: this.formatId,
+      ranked: this.ranked,
+      phase: this.phase,
+      points: [...this.score.points],
+      games: [...this.score.games],
+      spectators: this.spectators.size,
+      startedAt: this.startedAt,
+      players: this.p.map((pl, idx) => ({
+        userId: pl.userId,
+        name: pl.name,
+        avatarUrl: pl.avatarUrl || '',
+        rating: pl.rating,
+        isBot: !!pl.isBot,
+        slot: idx,
+        team: phys.teamOf(idx),
+      })),
+    };
+  }
+
+  spectatorList() {
+    return [...this.spectators.values()].map((s) => ({
+      userId: s.userId,
+      name: s.name,
+      avatarUrl: s.avatarUrl || '',
+    }));
+  }
+
+  emitSpectators(ev, data) {
+    for (const sp of this.spectators.values()) {
+      sp.socket?.emit(ev, data);
+    }
+  }
+
+  emitAll(ev, data) {
+    this.emitBoth(ev, data);
+    this.emitSpectators(ev, data);
+  }
+
+  broadcastSpectators() {
+    this.emitAll('match:spectators', { count: this.spectators.size, list: this.spectatorList() });
+  }
+
+  addSpectator(pl) {
+    this.spectators.set(pl.userId, pl);
+    pl.spectateMatchId = this.id;
+    setStatus(pl, 'spectate', null);
+    this.broadcastSpectators();
+  }
+
+  removeSpectator(pl, { keepStatus = false } = {}) {
+    const removed = this.spectators.delete(pl.userId);
+    if (pl.spectateMatchId === this.id) pl.spectateMatchId = null;
+    if (!keepStatus && pl.status === 'spectate') setStatus(pl, 'idle');
+    else if (removed) broadcastLobby();
+    if (removed) this.broadcastSpectators();
+    return removed;
+  }
+
+  stateForSpectator() {
+    const base = this.stateFor(0);
+    const positions = this.p.map((pl) => (pl?.lastPos ? { ...pl.lastPos } : null));
+    let activeFlight = null;
+    if (this.phase === 'rally' && this.flight?.sim) {
+      const f = this.flight;
+      const sim = f.sim;
+      const elapsedMs = Math.max(0, Date.now() - (this.flightSentAt || Date.now()));
+      const k = Math.min(sim.ticks, Math.floor((elapsedMs / 1000) * 120));
+      if (k < sim.ticks && !sim.nets[k]) {
+        activeFlight = {
+          seq: this.seq,
+          hitter: f.hitter,
+          x: sim.xs[0],
+          y: sim.ys[0],
+          z: sim.zs[0],
+          vx: f.vx,
+          vy: f.vy,
+          vz: f.vz,
+          shot: f.shot,
+          style: f.style,
+          kind: f.kind,
+          speed: f.speed,
+          perfect: f.perfect,
+          serve: f.serve,
+          elapsedTicks: k,
+        };
+      }
+    }
+    return {
+      ...base,
+      spectator: true,
+      you: -1,
+      seq: this.seq,
+      positions,
+      activeFlight,
+    };
   }
 
   // Revive: one bottle per player per game, only between rallies, paid in coins.
@@ -254,7 +382,7 @@ class Match {
         return reply({ ok: false, message: 'Trận đã kết thúc' });
       }
       reply({ ok: true, coins: upd.coins });
-      this.emitBoth('match:revive', { from: i });
+      this.emitAll('match:revive', { from: i });
     } catch {
       this.revives.delete(key);
       reply({ ok: false, message: 'Lỗi máy chủ, thử lại nhé' });
@@ -321,12 +449,14 @@ class Match {
       receiverSlot: this.score.receiverSlot,
       courtSide: this.score.courtSide,
       phase: this.phase,
+      spectators: this.spectatorList(),
     };
   }
 
   start() {
     for (const pl of this.p) {
       if (!pl || pl.isBot) continue;
+      leaveSpectating(pl, { keepStatus: true });
       leaveQueue(pl);
       cancelInvitesOf(pl.userId);
       closeRoomOf(pl.userId, null);
@@ -349,7 +479,7 @@ class Match {
     this.seq++;
     phys.syncServeSlots(this.score);
     this.courts = phys.serviceCourts(this.score.server, this.score.points[this.score.server], this.matchType);
-    this.emitBoth('match:serve', {
+    this.emitAll('match:serve', {
       server: this.score.server,
       serverSlot: this.score.serverSlot,
       receiverSlot: this.score.receiverSlot,
@@ -430,13 +560,18 @@ class Match {
     this.hits++;
     const sim = phys.simulateFlight(x, y, z, vx, vy, vz);
     const shot = typeof h.shot === 'string' ? h.shot.slice(0, 16) : 'clear';
-    this.flight = { hitter: i, sim, serve: isServe, serveTarget: isServe ? this.courts.targetSign : null, shot };
+    const style = h.style === 'under' ? 'under' : 'over';
+    const kind = h.kind === 'soft' ? 'soft' : 'power';
+    const cappedSpeed = Math.min(MAX_SPEED, speed);
+    const perfect = !!h.perfect;
+    this.flightSentAt = Date.now();
+    this.flight = { hitter: i, sim, serve: isServe, serveTarget: isServe ? this.courts.targetSign : null, shot, vx, vy, vz, style, kind, speed: cappedSpeed, perfect };
     if (shot === 'smash' || shot === 'jumpSmash') {
       this.stats[i].smashes++;
       const kmh = Math.min(360, Math.round(speed * 3.6 * 1.85));
       this.stats[i].maxSmash = Math.max(this.stats[i].maxSmash, kmh);
     }
-    this.emitBoth('match:hit', {
+    this.emitAll('match:hit', {
       seq: this.seq,
       hitter: i,
       x,
@@ -446,10 +581,10 @@ class Match {
       vy,
       vz,
       shot,
-      style: h.style === 'under' ? 'under' : 'over',
-      kind: h.kind === 'soft' ? 'soft' : 'power',
-      speed: Math.min(MAX_SPEED, speed),
-      perfect: !!h.perfect,
+      style,
+      kind,
+      speed: cappedSpeed,
+      perfect,
       serve: isServe,
       lag: Math.round((pl.rtt || 100) / 2),
     });
@@ -480,7 +615,7 @@ class Match {
     const closeCall = info.margin != null && Math.abs(info.margin) < 0.16 && info.reason !== 'net';
     const bigShot = info.reason === 'in' && (shot === 'jumpSmash' || shot === 'smash' || shot === 'slice');
     const replay = closeCall || bigShot || this.hits >= 12;
-    this.emitBoth('match:point', {
+    this.emitAll('match:point', {
       winner: w,
       ...info,
       rally: this.hits,
@@ -494,6 +629,7 @@ class Match {
       matchWon: res.matchWon,
       interval: res.interval,
     });
+    broadcastLobby();
     if (res.matchWon) {
       this.later('finish', replay ? 3300 : 1800, () => this.finish('score', null));
       return;
@@ -549,14 +685,24 @@ class Match {
       longestRally: this.longestRally,
     };
     this.result = result;
-    this.emitBoth('match:over', result);
+    this.emitAll('match:over', result);
 
     for (const pl of this.p) {
       if (!pl || pl.isBot) continue;
       if (pl.matchId === this.id) setStatus(pl, pl.connected ? 'idle' : 'offline');
       if (!pl.connected) players.delete(pl.userId);
     }
-    this.later('cleanup', REMATCH_WINDOW_MS, () => matches.delete(this.id));
+    for (const sp of this.spectators.values()) {
+      if (sp.status === 'spectate') sp.status = 'idle';
+    }
+    broadcastLobby();
+    this.later('cleanup', REMATCH_WINDOW_MS, () => {
+      for (const sp of this.spectators.values()) {
+        if (sp.spectateMatchId === this.id) sp.spectateMatchId = null;
+      }
+      this.spectators.clear();
+      matches.delete(this.id);
+    });
 
     const coinsGot = this.p.map(() => 0);
     // No coins for a walkover before a real match was played (stops farming with a second account).
@@ -648,7 +794,9 @@ class Match {
   onDisconnect(pl) {
     const i = this.idx(pl);
     if (i < 0 || this.phase === 'over') return;
-    this.emitOthers(i, 'match:opponent-offline', { seconds: DC_GRACE_MS / 1000, slot: i, name: pl.name });
+    const payload = { seconds: DC_GRACE_MS / 1000, slot: i, name: pl.name };
+    this.emitOthers(i, 'match:opponent-offline', payload);
+    this.emitSpectators('match:opponent-offline', payload);
     this.dcTimers[i] = setTimeout(() => this.finish('forfeit', i), DC_GRACE_MS);
   }
 
@@ -660,7 +808,9 @@ class Match {
     if (this.phase === 'over') return;
     this.emit(i, 'match:start', { ...this.stateFor(i), resumed: true });
     const stillOffline = this.dcTimers.some(Boolean);
-    this.emitOthers(i, 'match:opponent-online', { slot: i, stillOffline });
+    const payload = { slot: i, stillOffline };
+    this.emitOthers(i, 'match:opponent-online', payload);
+    this.emitSpectators('match:opponent-online', payload);
     // Restart the rally cleanly for everyone.
     if (this.phase === 'rally' || this.phase === 'serve') {
       this.clear('land');
@@ -679,16 +829,22 @@ class Match {
     if (this.rematch.size >= humans.length) {
       if (humans.some((h) => !h.connected || h.status !== 'idle')) return;
       matches.delete(this.id);
-      if (this.isDoubles) {
-        new Match(this.p[0], this.p[1], this.formatId, this.ranked, {
-          matchType: 'doubles',
-          slots: this.p,
-          hostSlot: this.hostSlot,
-          botLevel: this.botLevel,
-        }).start();
-      } else {
-        new Match(this.p[0], this.p[1], this.formatId, this.ranked).start();
+      const nextMatch = this.isDoubles
+        ? new Match(this.p[0], this.p[1], this.formatId, this.ranked, {
+            matchType: 'doubles',
+            slots: this.p,
+            hostSlot: this.hostSlot,
+            botLevel: this.botLevel,
+          })
+        : new Match(this.p[0], this.p[1], this.formatId, this.ranked);
+      nextMatch.start();
+      for (const sp of this.spectators.values()) {
+        if (sp.connected && sp.spectateMatchId === this.id) {
+          sp.socket?.emit('match:rematch-started', { matchId: nextMatch.id });
+        }
+        if (sp.spectateMatchId === this.id) sp.spectateMatchId = null;
       }
+      this.spectators.clear();
     }
   }
 }
@@ -772,7 +928,7 @@ function attachGameServer(httpServer) {
       pl.socket = null;
       old.disconnect(true);
     }
-    if (!pl) pl = { userId: u.id, kind: u.kind, status: 'idle', matchId: null, rtt: 120 };
+    if (!pl) pl = { userId: u.id, kind: u.kind, status: 'idle', matchId: null, spectateMatchId: null, rtt: 120 };
     Object.assign(pl, { gear: shop.equippedOf(prof), owned: prof.owned || [], kind: u.kind, name: (u.kind === 'Member' && prof.nickname) || u.name, avatarUrl: u.avatarUrl, rating: prof.rating, socket, connected: true });
     players.set(u.id, pl);
     socket.join('lobby');
@@ -793,6 +949,7 @@ function attachGameServer(httpServer) {
     });
 
     socket.on('queue:join', (_, ack) => {
+      if (pl.spectateMatchId) leaveSpectating(pl);
       if (pl.status === 'room') closeRoomOf(pl.userId, 'queue');
       if (pl.status !== 'idle') return typeof ack === 'function' && ack({ ok: false });
       pl.queuedAt = Date.now();
@@ -813,7 +970,7 @@ function attachGameServer(httpServer) {
       const reply = (r) => typeof ack === 'function' && ack(r);
       const target = players.get(String(to));
       if (!target || !target.connected || target.userId === pl.userId) return reply({ ok: false, message: 'Người chơi không còn online' });
-      if (!isFree(target)) return reply({ ok: false, message: `Người này ${target.status === 'match' ? 'đang thi đấu' : target.status === 'queue' ? 'đang tìm trận' : 'đang đấu máy'}` });
+      if (!isFree(target)) return reply({ ok: false, message: `Người này ${target.status === 'match' ? 'đang thi đấu' : target.status === 'queue' ? 'đang tìm trận' : target.status === 'spectate' ? 'đang xem trận' : 'đang đấu máy'}` });
       if (!isFree(pl)) return reply({ ok: false, message: pl.status === 'queue' ? 'Bạn đang tìm trận, hãy huỷ tìm trận trước' : 'Bạn đang bận' });
       for (const inv of invites.values()) if (inv.from === pl.userId) return reply({ ok: false, message: 'Bạn đang chờ một lời mời khác' });
       const inv = { id: rid(), from: pl.userId, to: target.userId, format: phys.FORMATS[format] ? format : 'quick', ranked: ranked !== false };
@@ -830,6 +987,7 @@ function attachGameServer(httpServer) {
     // ---- private rooms: singles (starts on 2nd player join) or doubles (2–4 players, empty seats filled with bots)
     socket.on('room:create', ({ format, ranked, matchType, botLevel } = {}, ack) => {
       const reply = (r) => typeof ack === 'function' && ack(r);
+      if (pl.spectateMatchId) leaveSpectating(pl);
       if (pl.status !== 'idle') return reply({ ok: false, message: 'Bạn đang bận' });
       cancelInvitesOf(pl.userId);
       const isDoubles = matchType === 'doubles';
@@ -921,6 +1079,7 @@ function attachGameServer(httpServer) {
         closeRoomOf(room.host, null);
         return reply({ ok: false, message: 'Chủ phòng đã rời đi' });
       }
+      if (pl.spectateMatchId) leaveSpectating(pl);
       if (pl.status === 'queue') leaveQueue(pl);
       if (pl.status !== 'idle' && pl.status !== 'queue' && pl.status !== 'bot') return reply({ ok: false, message: 'Bạn đang bận' });
       if (room.matchType === 'doubles') {
@@ -982,6 +1141,9 @@ function attachGameServer(httpServer) {
         if (i === callerSlot || m.p[i]?.isBot) continue;
         m.p[i]?.socket?.volatile.emit('match:pos', payload);
       }
+      for (const sp of m.spectators.values()) {
+        sp.socket?.volatile.emit('match:pos', payload);
+      }
     });
 
     socket.on('match:hit', (h) => {
@@ -997,12 +1159,41 @@ function attachGameServer(httpServer) {
     });
 
     socket.on('match:emote', (e) => {
-      const m = pl.matchId && matches.get(pl.matchId);
-      if (!m || !EMOTES.includes(e)) return;
+      if (!EMOTES.includes(e)) return;
       const now = Date.now();
-      if (pl.lastEmote && now - pl.lastEmote < 1500) return;
-      pl.lastEmote = now;
-      m.emitBoth('match:emote', { from: m.idx(pl), e });
+      const playingMatch = pl.matchId && matches.get(pl.matchId);
+      if (playingMatch) {
+        if (pl.lastEmote && now - pl.lastEmote < 1500) return;
+        pl.lastEmote = now;
+        playingMatch.emitAll('match:emote', { from: playingMatch.idx(pl), e });
+        return;
+      }
+      const watchMatch = pl.spectateMatchId && matches.get(pl.spectateMatchId);
+      if (watchMatch && watchMatch.phase !== 'over') {
+        if (pl.lastEmote && now - pl.lastEmote < 2000) return;
+        pl.lastEmote = now;
+        watchMatch.emitAll('match:emote', { from: -1, e, spectator: true, name: pl.name });
+      }
+    });
+
+    // ---- spectator mode: join any live match to watch in real time
+    socket.on('spectate:join', ({ matchId } = {}, ack) => {
+      const reply = (r) => typeof ack === 'function' && ack(r);
+      const m = matches.get(String(matchId || ''));
+      if (!m || m.phase === 'over') return reply({ ok: false, message: 'Trận đấu đã kết thúc hoặc không tồn tại' });
+      if (pl.status === 'match') return reply({ ok: false, message: 'Bạn đang trong trận đấu, không thể xem trận khác' });
+      if (m.idx(pl) >= 0) return reply({ ok: false, message: 'Bạn đang thi đấu trong trận này' });
+      leaveQueue(pl);
+      closeRoomOf(pl.userId, null);
+      cancelInvitesOf(pl.userId);
+      if (pl.spectateMatchId && pl.spectateMatchId !== m.id) leaveSpectating(pl, { keepStatus: true });
+      m.addSpectator(pl);
+      reply({ ok: true, state: m.stateForSpectator() });
+    });
+
+    socket.on('spectate:leave', ({ matchId } = {}) => {
+      if (matchId && pl.spectateMatchId && pl.spectateMatchId !== String(matchId)) return;
+      leaveSpectating(pl);
     });
 
     socket.on('match:leave', () => {
@@ -1019,6 +1210,7 @@ function attachGameServer(httpServer) {
       if (pl.socket !== socket) return;
       pl.socket = null;
       pl.connected = false;
+      leaveSpectating(pl, { keepStatus: true });
       leaveQueue(pl);
       cancelInvitesOf(pl.userId);
       closeRoomOf(pl.userId, null);
