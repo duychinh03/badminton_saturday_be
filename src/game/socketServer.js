@@ -589,7 +589,7 @@ class Match {
       lag: Math.round((pl.rtt || 100) / 2),
     });
     const maxRtt = Math.max(...this.p.filter((x) => x && !x.isBot).map((x) => x.rtt || 100), 100);
-    const grace = 220 + maxRtt / 2;
+    const grace = 280 + maxRtt / 2; // receivers see the shuttle up to 60 ms later (netForwardTicks in the frontend)
     this.later('land', sim.ticks * phys.DT * 1000 + grace, () => this.resolve());
   }
 
@@ -1137,6 +1137,7 @@ function attachGameServer(httpServer) {
       const z = Number.isFinite(+d.z) ? Math.max(-3.6, Math.min(3.6, +d.z)) : 0;
       if (actor) actor.lastPos = { x, z };
       const payload = { slot, x, z, y: +d.y || 0, st: +d.st || 0, br: Number.isFinite(+d.br) ? +d.br : 100, sw: d.sw == null ? null : +d.sw, k: d.k === 'soft' ? 'soft' : 'power', sv: d.sv === 'u' ? 'u' : 'o' };
+      if (Number.isFinite(d.t)) payload.t = d.t; // sender's clock, lets receivers smooth out uneven arrival
       for (let i = 0; i < m.p.length; i++) {
         if (i === callerSlot || m.p[i]?.isBot) continue;
         m.p[i]?.socket?.volatile.emit('match:pos', payload);
