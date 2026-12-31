@@ -64,6 +64,7 @@ router.get('/shop', maybePlayer, gameController.shop);
 router.post('/shop/buy', player, gameController.buy);
 router.post('/shop/equip', player, gameController.equip);
 router.post('/revive', player, gameController.revive);
+router.post('/daily', player, gameController.daily);
 router.post('/guest', gameController.guest);
 router.get('/me', player, gameController.me);
 router.post('/nickname', player, gameController.nickname);

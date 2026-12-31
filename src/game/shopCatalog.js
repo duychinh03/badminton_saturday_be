@@ -146,6 +146,7 @@ const BOT_COINS_DAILY_CAP = 1500;
 const ONLINE_COINS = { ranked: 300, friendly: 150 }; // per win
 const ONLINE_COINS_DAILY_CAP = 2000;
 const START_COINS = 300;
+const DAILY_COINS = [50, 80, 110, 140, 170, 200, 400]; // daily check-in, 7-day cycle
 
 function hexToRgb(hex) {
   let h = String(hex || '#FFFFFF').replace('#', '');
@@ -255,6 +256,7 @@ module.exports = {
   ONLINE_COINS,
   ONLINE_COINS_DAILY_CAP,
   START_COINS,
+  DAILY_COINS,
   shirtDistance,
   randomStarterShirts,
   contrastingShirtFor,

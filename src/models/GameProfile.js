@@ -24,6 +24,9 @@ const GameProfileSchema = new mongoose.Schema(
     coinsDay: { type: String, default: '' },
     botCoinsToday: { type: Number, default: 0 },
     onlineCoinsToday: { type: Number, default: 0 },
+    // Daily check-in: last claimed day (Vietnam time) and how many days in a row.
+    dailyDay: { type: String, default: '' },
+    dailyStreak: { type: Number, default: 0 },
     owned: { type: [String], default: [] },
     equipped: {
       racket: { type: String, default: 'basic-racket' },

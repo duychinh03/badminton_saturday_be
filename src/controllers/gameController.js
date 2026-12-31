@@ -26,6 +26,16 @@ const ownedOf = (prof) => {
   const eq = shop.equippedOf(prof);
   return [...new Set([shop.STARTER.racket, shop.STARTER.shoes, shop.STARTER.shorts, eq.shirt, eq.shirtAlt, ...((prof && prof.owned) || [])])];
 };
+// Daily check-in state. `day` is the position (0-6) of today's reward in the 7-day cycle;
+// missing a day starts the cycle again.
+const vnDay = (offsetDays = 0) => new Date(Date.now() + offsetDays * 86400000).toLocaleDateString('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' });
+const dailyOf = (prof) => {
+  const claimed = prof.dailyDay === vnDay();
+  const kept = claimed || prof.dailyDay === vnDay(-1);
+  const streak = kept ? prof.dailyStreak || 0 : 0;
+  const day = (claimed ? Math.max(0, streak - 1) : streak) % shop.DAILY_COINS.length;
+  return { rewards: shop.DAILY_COINS, day, streak, claimed };
+};
 const tooFastForCoins = (prof) => prof.lastBotAt && Date.now() - prof.lastBotAt.getTime() < MIN_BOT_MATCH_MS;
 
 async function nameTakenBy(name, selfId = null) {
@@ -211,7 +221,7 @@ const gameController = {
       const out = { success: true, items: shop.CATALOG, caps: shop.CAPS, revivePrice: shop.REVIVE_PRICE, botCoins: shop.BOT_COINS, botCoinsCap: shop.BOT_COINS_DAILY_CAP, onlineCoins: shop.ONLINE_COINS };
       if (req.player) {
         const prof = await ensureProfile(req.player);
-        Object.assign(out, { coins: prof.coins, owned: ownedOf(prof), equipped: shop.equippedOf(prof) });
+        Object.assign(out, { coins: prof.coins, owned: ownedOf(prof), equipped: shop.equippedOf(prof), daily: dailyOf(prof) });
       }
       res.json(out);
     } catch (error) {
@@ -282,6 +292,28 @@ const gameController = {
       res.json({ success: true, coins: upd.coins });
     } catch (error) {
       console.error('Revive error:', error);
+      res.status(500).json({ message: 'Lỗi server' });
+    }
+  },
+
+  // POST /api/game/daily  -> claims today's check-in reward
+  daily: async (req, res) => {
+    try {
+      const prof = await ensureProfile(req.player);
+      const { day, streak, claimed } = dailyOf(prof);
+      const gained = shop.DAILY_COINS[day];
+      // atomic: the day filter lets only one of several simultaneous claims through
+      const upd = claimed
+        ? null
+        : await GameProfile.findOneAndUpdate(
+            { _id: prof._id, dailyDay: { $ne: vnDay() } },
+            { $inc: { coins: gained }, $set: { dailyDay: vnDay(), dailyStreak: streak + 1 } },
+            { new: true }
+          );
+      if (!upd) return res.status(409).json({ code: 'DAILY_CLAIMED', message: 'Hôm nay bạn đã điểm danh rồi' });
+      res.json({ success: true, gained, coins: upd.coins, daily: dailyOf(upd) });
+    } catch (error) {
+      console.error('Daily check-in error:', error);
       res.status(500).json({ message: 'Lỗi server' });
     }
   },
