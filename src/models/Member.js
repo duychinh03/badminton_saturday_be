@@ -87,6 +87,7 @@ const MemberSchema = new mongoose.Schema({
   toJSON: {
     transform: (_doc, ret) => {
       delete ret.password;
+      delete ret.isFirstLogin; // would tell everyone which accounts still have the first password
       return ret;
     }
   }

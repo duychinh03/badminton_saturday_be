@@ -1,6 +1,7 @@
 const Member = require('../models/Member');
 const { generateMemberCode } = require('../utils/helpers');
 const { hashPassword } = require('../utils/passwords');
+const { passwordProblem } = require('../utils/memberPassword');
 
 const memberController = {
   /**
@@ -72,6 +73,8 @@ const memberController = {
       }
 
       if (password) {
+        const problem = passwordProblem(password, finalUsername);
+        if (problem) return res.status(400).json({ message: problem });
         hashedPw = await hashPassword(password);
       }
 
@@ -194,8 +197,15 @@ const memberController = {
         }
       }
 
-      // Handle password update
+      // Password reset by the admin: a temporary one, the member must choose their own at next login.
+      // Members change theirs through /users/change-password, which asks for the current one.
       if (password) {
+        if (!isAdmin) {
+          return res.status(403).json({ message: 'Hãy dùng chức năng Đổi mật khẩu' });
+        }
+        const problem = passwordProblem(password, member.username);
+        if (problem) return res.status(400).json({ message: problem });
+        member.isFirstLogin = true;
         member.password = await hashPassword(password);
       }
 

@@ -3,6 +3,7 @@ const jwt = require('jsonwebtoken');
 const cloudinary = require('cloudinary').v2;
 const Member = require('../models/Member');
 const config = require('../config');
+const { DEFAULT_PASSWORD, passwordProblem } = require('../utils/memberPassword');
 
 // Config cloudinary (must come from environment variables, never hardcoded)
 cloudinary.config({
@@ -33,6 +34,12 @@ const userController = {
       const isMatch = await checkPassword(password, member.password);
       if (!isMatch) {
         return res.status(401).json({ message: 'Mật khẩu không chính xác' });
+      }
+
+      // Still on the default password, whatever the flag says: must change it
+      if (password === DEFAULT_PASSWORD && !member.isFirstLogin) {
+        member.isFirstLogin = true;
+        await member.save();
       }
 
       const token = jwt.sign(
@@ -67,7 +74,7 @@ const userController = {
       if (!member) {
         return res.status(404).json({ message: 'User not found' });
       }
-      res.status(200).json({ success: true, user: member });
+      res.status(200).json({ success: true, user: { ...member.toJSON(), isFirstLogin: member.isFirstLogin } });
     } catch (error) {
       console.error('GetMe error:', error);
       res.status(500).json({ message: 'Lỗi server' });
@@ -141,6 +148,12 @@ const userController = {
       const member = await Member.findById(req.user.id);
       if (!member) {
         return res.status(404).json({ message: 'User not found' });
+      }
+
+      const problem = passwordProblem(newPassword, member.username);
+      if (problem) return res.status(400).json({ message: problem });
+      if (newPassword === oldPassword) {
+        return res.status(400).json({ message: 'Mật khẩu mới phải khác mật khẩu hiện tại' });
       }
 
       const isMatch = await checkPassword(oldPassword, member.password);

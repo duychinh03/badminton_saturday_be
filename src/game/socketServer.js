@@ -896,8 +896,9 @@ function attachGameServer(httpServer) {
         /* maybe a guest */
       }
       if (memberId) {
-        const member = await Member.findById(memberId).select('name avatarUrl');
+        const member = await Member.findById(memberId).select('name avatarUrl isFirstLogin');
         if (!member) return next(new Error('AUTH_REQUIRED'));
+        if (member.isFirstLogin) return next(new Error('PASSWORD_CHANGE_REQUIRED'));
         socket.data.user = { id: String(member._id), kind: 'Member', name: member.name, avatarUrl: member.avatarUrl || '' };
         return next();
       }

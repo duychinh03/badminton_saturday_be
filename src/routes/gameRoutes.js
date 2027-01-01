@@ -3,6 +3,7 @@ const router = express.Router();
 const gameController = require('../controllers/gameController');
 const GameGuest = require('../models/GameGuest');
 const { verifyGuestToken, verifyMemberToken } = require('../game/identity');
+const { mustChangePassword, MUST_CHANGE } = require('../utils/memberPassword');
 
 // Who is playing: a club member (normal login token) or a guest (X-Game-Guest header).
 // Admin tokens are ignored, so an admin can still play as a guest. Failures answer 403, not 401,
@@ -10,11 +11,20 @@ const { verifyGuestToken, verifyMemberToken } = require('../game/identity');
 const player = async (req, res, next) => {
   const auth = req.headers.authorization || '';
   if (auth.startsWith('Bearer ')) {
+    let id = null;
     try {
-      req.player = { id: verifyMemberToken(auth.slice(7)), kind: 'Member' };
-      return next();
+      id = verifyMemberToken(auth.slice(7));
     } catch {
       /* not a member token: try the guest one */
+    }
+    if (id) {
+      try {
+        if (await mustChangePassword(id)) return res.status(403).json(MUST_CHANGE);
+      } catch (err) {
+        return next(err);
+      }
+      req.player = { id, kind: 'Member' };
+      return next();
     }
   }
   const g = req.headers['x-game-guest'];
@@ -38,11 +48,19 @@ const player = async (req, res, next) => {
 const maybePlayer = async (req, res, next) => {
   const auth = req.headers.authorization || '';
   if (auth.startsWith('Bearer ')) {
+    let id = null;
     try {
-      req.player = { id: verifyMemberToken(auth.slice(7)), kind: 'Member' };
-      return next();
+      id = verifyMemberToken(auth.slice(7));
     } catch {
       /* fall through */
+    }
+    if (id) {
+      try {
+        if (!(await mustChangePassword(id))) req.player = { id, kind: 'Member' };
+      } catch (err) {
+        return next(err);
+      }
+      return next();
     }
   }
   const g = req.headers['x-game-guest'];

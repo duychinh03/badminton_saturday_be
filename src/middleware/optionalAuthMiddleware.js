@@ -1,7 +1,8 @@
 const jwt = require('jsonwebtoken');
 const config = require('../config');
+const { mustChangePassword } = require('../utils/memberPassword');
 
-const optionalAuthMiddleware = (req, res, next) => {
+const optionalAuthMiddleware = async (req, res, next) => {
   try {
     const authHeader = req.headers.authorization;
     if (!authHeader) {
@@ -17,6 +18,7 @@ const optionalAuthMiddleware = (req, res, next) => {
     const decoded = jwt.verify(token, config.JWT_SECRET);
 
     if (decoded.role === 'user') {
+      if (await mustChangePassword(decoded.id)) return next(); // anonymous until the password is changed
       req.user = {
         id: decoded.id,
         username: decoded.username,
@@ -32,11 +34,10 @@ const optionalAuthMiddleware = (req, res, next) => {
       req.user = req.admin;
     }
 
-    next();
   } catch (error) {
     // If token is invalid, just proceed as anonymous
-    next();
   }
+  next();
 };
 
 module.exports = optionalAuthMiddleware;

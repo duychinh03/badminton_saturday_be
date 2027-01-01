@@ -1,7 +1,9 @@
 const jwt = require('jsonwebtoken');
 const config = require('../config');
+const { mustChangePassword, MUST_CHANGE } = require('../utils/memberPassword');
 
-const authMiddleware = (req, res, next) => {
+// Any valid login, even a member who still has to change their password.
+const anyLogin = (req, res, next) => {
   try {
     const authHeader = req.headers.authorization;
     if (!authHeader) {
@@ -38,4 +40,16 @@ const authMiddleware = (req, res, next) => {
   }
 };
 
+const authMiddleware = (req, res, next) =>
+  anyLogin(req, res, async () => {
+    try {
+      // 403, not 401: the site logs the user out on any 401.
+      if (req.user.role === 'user' && (await mustChangePassword(req.user.id))) return res.status(403).json(MUST_CHANGE);
+    } catch (error) {
+      return next(error);
+    }
+    next();
+  });
+
 module.exports = authMiddleware;
+module.exports.anyLogin = anyLogin;
