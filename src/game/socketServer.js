@@ -6,6 +6,8 @@ const GameProfile = require('../models/GameProfile');
 const GameMatch = require('../models/GameMatch');
 const phys = require('./physics');
 const shop = require('./shopCatalog');
+const GameClubCup = require('../models/GameClubCup');
+const { clubEvents, same, playable, roundName, recordResult } = require('./clubCup');
 
 // Online badminton: lobby presence, challenges, ranked matchmaking and a server-side umpire.
 //
@@ -208,6 +210,7 @@ class Match {
     this.isDoubles = this.matchType === 'doubles';
     this.formatId = phys.FORMATS[format] ? format : 'quick';
     this.botLevel = opts.botLevel || 3;
+    this.cup = opts.cup || null; // club cup match: { id, matchId, clubId, name, round }
 
     if (this.isDoubles && Array.isArray(opts.slots) && opts.slots.length === 4) {
       this.p = opts.slots;
@@ -262,6 +265,7 @@ class Match {
       matchType: this.matchType,
       format: this.formatId,
       ranked: this.ranked,
+      cup: this.cup,
       phase: this.phase,
       points: [...this.score.points],
       games: [...this.score.games],
@@ -430,6 +434,7 @@ class Match {
       home: this.homeIdx,
       awaySwapped: this.awaySwapped,
       ranked: this.ranked,
+      cup: this.cup,
       format: this.formatId,
       botLevel: this.botLevel,
       players: this.p.map((pl, idx) => ({
@@ -686,6 +691,7 @@ class Match {
     };
     this.result = result;
     this.emitAll('match:over', result);
+    if (this.cup) this.saveCupResult(winner, endedBy);
 
     for (const pl of this.p) {
       if (!pl || pl.isBot) continue;
@@ -789,6 +795,17 @@ class Match {
     } catch (err) {
       console.error('⚠️ Saving game match failed:', err.message);
     }
+  }
+
+  saveCupResult(winner, endedBy) {
+    const games = [...this.score.history];
+    const [p0, p1] = this.score.points;
+    if (endedBy === 'forfeit' && p0 + p1 > 0 && !this.score.over) games.push([p0, p1]);
+    // Scores are kept from the bracket's point of view: [a, b]
+    const gamesFor = (m) => games.map((g) => (same(m.a, this.p[0].userId) ? [g[0], g[1]] : [g[1], g[0]]));
+    recordResult(this.cup.id, this.cup.matchId, this.p[winner].userId, endedBy === 'forfeit' ? 'forfeit' : 'match', gamesFor).catch((err) =>
+      console.error('⚠️ Saving cup result failed:', err.message)
+    );
   }
 
   onDisconnect(pl) {
@@ -967,22 +984,43 @@ function attachGameServer(httpServer) {
       else if (!busy && pl.status === 'bot') setStatus(pl, 'idle');
     });
 
-    socket.on('invite:send', ({ to, format, ranked } = {}, ack) => {
-      const reply = (r) => typeof ack === 'function' && ack(r);
+    const sendInvite = ({ to, format, ranked, cup = null }, reply) => {
       const target = players.get(String(to));
       if (!target || !target.connected || target.userId === pl.userId) return reply({ ok: false, message: 'Người chơi không còn online' });
       if (!isFree(target)) return reply({ ok: false, message: `Người này ${target.status === 'match' ? 'đang thi đấu' : target.status === 'queue' ? 'đang tìm trận' : target.status === 'spectate' ? 'đang xem trận' : 'đang đấu máy'}` });
       if (!isFree(pl)) return reply({ ok: false, message: pl.status === 'queue' ? 'Bạn đang tìm trận, hãy huỷ tìm trận trước' : 'Bạn đang bận' });
       for (const inv of invites.values()) if (inv.from === pl.userId) return reply({ ok: false, message: 'Bạn đang chờ một lời mời khác' });
-      const inv = { id: rid(), from: pl.userId, to: target.userId, format: phys.FORMATS[format] ? format : 'quick', ranked: ranked !== false };
+      const inv = { id: rid(), from: pl.userId, to: target.userId, format: phys.FORMATS[format] ? format : 'quick', ranked: ranked !== false, cup };
       inv.timer = setTimeout(() => {
         invites.delete(inv.id);
         pl.socket?.emit('invite:closed', { id: inv.id, reason: 'expired' });
         target.socket?.emit('invite:closed', { id: inv.id, reason: 'expired' });
       }, INVITE_TTL_MS);
       invites.set(inv.id, inv);
-      target.socket.emit('invite:received', { id: inv.id, from: publicPlayer(pl), format: inv.format, ranked: inv.ranked, ttl: INVITE_TTL_MS });
-      reply({ ok: true, id: inv.id, ttl: INVITE_TTL_MS });
+      target.socket.emit('invite:received', { id: inv.id, from: publicPlayer(pl), format: inv.format, ranked: inv.ranked, cup, ttl: INVITE_TTL_MS });
+      reply({ ok: true, id: inv.id, ttl: INVITE_TTL_MS, to: publicPlayer(target) });
+    };
+
+    socket.on('invite:send', ({ to, format, ranked } = {}, ack) => sendInvite({ to, format, ranked }, (r) => typeof ack === 'function' && ack(r)));
+
+    // Play my match of a club cup: calls the opponent in, or starts at once if they are already calling me.
+    socket.on('cup:play', async ({ cupId, matchId } = {}, ack) => {
+      const reply = (r) => typeof ack === 'function' && ack(r);
+      try {
+        const cup = await GameClubCup.findById(String(cupId));
+        const m = cup?.matches.id(String(matchId));
+        if (!playable(cup, m)) return reply({ ok: false, message: 'Trận này đã xong hoặc chưa đủ 2 người' });
+        const to = same(m.a, pl.userId) ? m.b : same(m.b, pl.userId) ? m.a : null;
+        if (!to) return reply({ ok: false, message: 'Đây không phải trận của bạn' });
+        const waiting = [...invites.values()].find((i) => i.to === pl.userId && i.from === String(to) && i.cup?.matchId === String(m._id));
+        if (waiting) {
+          reply({ ok: true, started: true });
+          return acceptInvite(waiting);
+        }
+        sendInvite({ to, format: cup.format, ranked: false, cup: { id: String(cup._id), matchId: String(m._id), clubId: String(cup.club), name: cup.name, round: roundName(cup, m) } }, reply);
+      } catch {
+        reply({ ok: false, message: 'Không mở được trận, thử lại nhé' });
+      }
     });
 
     // ---- private rooms: singles (starts on 2nd player join) or doubles (2–4 players, empty seats filled with bots)
@@ -1096,22 +1134,25 @@ function attachGameServer(httpServer) {
       new Match(host, pl, room.format, room.ranked).start();
     });
 
-    socket.on('invite:respond', ({ id, accept } = {}) => {
-      const inv = invites.get(id);
-      if (!inv || inv.to !== pl.userId) return;
+    const acceptInvite = (inv) => {
       clearTimeout(inv.timer);
       invites.delete(inv.id);
       const from = players.get(inv.from);
-      if (!accept) {
-        from?.socket?.emit('invite:closed', { id: inv.id, reason: 'declined', by: pl.name });
-        return;
-      }
       if (!from || !from.connected || !isFree(from) || !isFree(pl)) {
-        socket.emit('invite:closed', { id: inv.id, reason: 'unavailable' });
+        pl.socket?.emit('invite:closed', { id: inv.id, reason: 'unavailable' });
         from?.socket?.emit('invite:closed', { id: inv.id, reason: 'unavailable' });
         return;
       }
-      new Match(from, pl, inv.format, inv.ranked).start();
+      new Match(from, pl, inv.format, inv.ranked, { cup: inv.cup }).start();
+    };
+
+    socket.on('invite:respond', ({ id, accept } = {}) => {
+      const inv = invites.get(id);
+      if (!inv || inv.to !== pl.userId) return;
+      if (accept) return acceptInvite(inv);
+      clearTimeout(inv.timer);
+      invites.delete(inv.id);
+      players.get(inv.from)?.socket?.emit('invite:closed', { id: inv.id, reason: 'declined', by: pl.name });
     });
 
     socket.on('invite:cancel', ({ id } = {}) => {
@@ -1223,6 +1264,7 @@ function attachGameServer(httpServer) {
     });
   });
 
+  clubEvents.on('changed', (clubId) => nsp.to('lobby').emit('club:changed', { clubId }));
   setInterval(matchmake, 1000);
   return io;
 }

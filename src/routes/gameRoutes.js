@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const gameController = require('../controllers/gameController');
+const clubs = require('../controllers/gameClubController');
 const GameGuest = require('../models/GameGuest');
 const { verifyGuestToken, verifyMemberToken } = require('../game/identity');
 const { mustChangePassword, MUST_CHANGE } = require('../utils/memberPassword');
@@ -87,5 +88,20 @@ router.post('/guest', gameController.guest);
 router.get('/me', player, gameController.me);
 router.post('/nickname', player, gameController.nickname);
 router.post('/bot-result', player, gameController.botResult);
+
+// Clubs run by players, and their cups
+router.get('/clubs', maybePlayer, clubs.list);
+router.post('/clubs', player, clubs.create);
+router.post('/clubs/join', player, clubs.join);
+router.get('/clubs/:clubId', maybePlayer, clubs.get);
+router.put('/clubs/:clubId', player, clubs.update);
+router.delete('/clubs/:clubId', player, clubs.remove);
+router.post('/clubs/:clubId/leave', player, clubs.leave);
+router.delete('/clubs/:clubId/members/:playerId', player, clubs.kick);
+router.post('/clubs/:clubId/cups', player, clubs.createCup);
+router.post('/clubs/:clubId/cups/:cupId/entry', player, clubs.entry);
+router.post('/clubs/:clubId/cups/:cupId/start', player, clubs.startCup);
+router.post('/clubs/:clubId/cups/:cupId/walkover', player, clubs.walkover);
+router.delete('/clubs/:clubId/cups/:cupId', player, clubs.removeCup);
 
 module.exports = router;
