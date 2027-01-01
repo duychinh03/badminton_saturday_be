@@ -1,9 +1,10 @@
+require('dotenv').config();
 const cloudinary = require('cloudinary').v2;
 
 cloudinary.config({ 
-  cloud_name: 'dv7w1z8si', 
-  api_key: '983972251958653', 
-  api_secret: '8xGOEmGimfKV45V3zgs16lSb35c' 
+  cloud_name: process.env.CLOUDINARY_CLOUD_NAME, 
+  api_key: process.env.CLOUDINARY_API_KEY, 
+  api_secret: process.env.CLOUDINARY_API_SECRET 
 });
 
 async function uploadImages() {

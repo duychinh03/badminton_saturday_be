@@ -1,6 +1,6 @@
 const Member = require('../models/Member');
 const { generateMemberCode } = require('../utils/helpers');
-const bcrypt = require('bcryptjs');
+const { hashPassword } = require('../utils/passwords');
 
 const memberController = {
   /**
@@ -72,8 +72,7 @@ const memberController = {
       }
 
       if (password) {
-        const salt = await bcrypt.genSalt(10);
-        hashedPw = await bcrypt.hash(password, salt);
+        hashedPw = await hashPassword(password);
       }
 
       const initialAmount = amountDue !== undefined ? Number(amountDue) : 0;
@@ -197,8 +196,7 @@ const memberController = {
 
       // Handle password update
       if (password) {
-        const salt = await bcrypt.genSalt(10);
-        member.password = await bcrypt.hash(password, salt);
+        member.password = await hashPassword(password);
       }
 
       // Handle customSpinsPerWeek update

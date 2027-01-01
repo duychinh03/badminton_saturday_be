@@ -1,74 +1,47 @@
 /**
- * Seed script - Create admin account
- * Run: npm run seed
+ * Seed script - create the admin accounts or change their passwords.
+ *
+ *   ADMIN_PASSWORD='...' SCORER_PASSWORD='...' npm run seed
+ *
+ * Passwords are never written in the code. An account whose variable is missing is left alone.
+ * (On a running server, SCORER_PASSWORD is also applied at startup.)
  */
 require('dotenv').config({ path: require('path').resolve(__dirname, '../../.env') });
 
 const mongoose = require('mongoose');
-const bcrypt = require('bcryptjs');
 const Admin = require('../models/Admin');
 const config = require('../config');
+const { hashPassword } = require('../utils/passwords');
+
+const ACCOUNTS = [
+  { username: 'chinhdd', name: 'Đoàn Duy Chinh', role: 'admin', env: 'ADMIN_PASSWORD' },
+  { username: 'admin', name: 'Trọng Tài Tỉ Số', role: 'scorer', env: 'SCORER_PASSWORD' },
+];
 
 const seedAdmin = async () => {
+  const todo = ACCOUNTS.filter((a) => process.env[a.env]);
+  const weak = todo.filter((a) => process.env[a.env].length < 8);
+  if (!todo.length || weak.length) {
+    console.error(weak.length
+      ? `❌ At least 8 characters needed: ${weak.map((a) => a.env).join(', ')}`
+      : '❌ Nothing to do: set ADMIN_PASSWORD and/or SCORER_PASSWORD');
+    process.exit(1);
+  }
+
+  let code = 0;
   try {
-    console.log('🌱 Starting seed...');
-    console.log('📡 Connecting to MongoDB...');
-
     await mongoose.connect(config.MONGODB_URI);
-    console.log('✅ MongoDB connected');
-
-    // Check if admin already exists
-    const existingAdmin = await Admin.findOne({ username: 'chinhdd' });
-    if (existingAdmin) {
-      console.log('⚠️ Admin account "chinhdd" already exists. Updating password...');
-      existingAdmin.password = await bcrypt.hash('210203', 12);
-      existingAdmin.name = 'Đoàn Duy Chinh';
-      existingAdmin.role = 'admin';
-      await existingAdmin.save();
-      console.log('✅ Admin password updated');
-    } else {
-      const hashedPassword = await bcrypt.hash('210203', 12);
-      await Admin.create({
-        username: 'chinhdd',
-        password: hashedPassword,
-        name: 'Đoàn Duy Chinh',
-        role: 'admin'
-      });
-      console.log('✅ Admin account created:');
-      console.log('   Username: chinhdd');
-      console.log('   Password: 210203');
+    for (const { username, name, role, env } of todo) {
+      const password = await hashPassword(process.env[env], 12);
+      const old = await Admin.findOneAndUpdate({ username }, { $set: { password, name, role } }, { upsert: true });
+      console.log(`✅ ${old ? 'Password updated' : 'Account created'}: ${username} (${role})`);
     }
-
-    // Check if scorer account "admin" exists
-    const existingScorer = await Admin.findOne({ username: 'admin' });
-    const scorerPassword = await bcrypt.hash('12345678', 12);
-    if (existingScorer) {
-      console.log('⚠️ Scorer account "admin" already exists. Updating password & role...');
-      existingScorer.password = scorerPassword;
-      existingScorer.name = 'Trọng Tài Tỉ Số';
-      existingScorer.role = 'scorer';
-      await existingScorer.save();
-      console.log('✅ Scorer account "admin" updated');
-    } else {
-      await Admin.create({
-        username: 'admin',
-        password: scorerPassword,
-        name: 'Trọng Tài Tỉ Số',
-        role: 'scorer'
-      });
-      console.log('✅ Scorer account created:');
-      console.log('   Username: admin');
-      console.log('   Password: 12345678');
-      console.log('   Role: scorer (Chỉ nhập tỉ số)');
-    }
-
-    console.log('🌱 Seed completed!');
   } catch (error) {
-    console.error('❌ Seed error:', error);
+    console.error('❌ Seed error:', error.message);
+    code = 1;
   } finally {
     await mongoose.disconnect();
-    console.log('📡 Disconnected from MongoDB');
-    process.exit(0);
+    process.exit(code);
   }
 };
 

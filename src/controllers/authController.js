@@ -1,4 +1,4 @@
-const bcrypt = require('bcryptjs');
+const { checkPassword } = require('../utils/passwords');
 const jwt = require('jsonwebtoken');
 const Admin = require('../models/Admin');
 const config = require('../config');
@@ -21,7 +21,7 @@ const authController = {
         return res.status(401).json({ message: 'Tài khoản không tồn tại' });
       }
 
-      const isMatch = await bcrypt.compare(password, admin.password);
+      const isMatch = await checkPassword(password, admin.password);
       if (!isMatch) {
         return res.status(401).json({ message: 'Mật khẩu không chính xác' });
       }

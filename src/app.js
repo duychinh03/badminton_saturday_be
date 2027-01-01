@@ -4,8 +4,8 @@ const cors = require('cors');
 const connectDB = require('./config/db');
 const configureRoutes = require('./routes/index');
 const config = require('./config');
-const bcrypt = require('bcryptjs');
 const Admin = require('./models/Admin');
+const { ensureScorerAccount } = require('./utils/scorerAccount');
 const { attachGameServer } = require('./game/socketServer');
 
 const app = express();
@@ -37,24 +37,10 @@ app.use((err, req, res, next) => {
 const PORT = config.PORT || 5000;
 
 connectDB().then(async () => {
-  // Ensure scorer account admin/12345678 exists
   try {
-    const existingScorer = await Admin.findOne({ username: 'admin' });
-    if (!existingScorer) {
-      const hashedPassword = await bcrypt.hash('12345678', 12);
-      await Admin.create({
-        username: 'admin',
-        password: hashedPassword,
-        name: 'Trọng Tài Tỉ Số',
-        role: 'scorer'
-      });
-      console.log('✅ Auto-provisioned scorer account: admin / 12345678');
-    } else if (existingScorer.role !== 'scorer') {
-      existingScorer.role = 'scorer';
-      await existingScorer.save();
-    }
+    await ensureScorerAccount();
   } catch (err) {
-    console.error('⚠️ Auto-provision scorer error:', err.message);
+    console.error('⚠️ Scorer account error:', err.message);
   }
 
   try {

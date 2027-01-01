@@ -1,4 +1,4 @@
-const bcrypt = require('bcryptjs');
+const { checkPassword, hashPassword } = require('../utils/passwords');
 const jwt = require('jsonwebtoken');
 const cloudinary = require('cloudinary').v2;
 const Member = require('../models/Member');
@@ -30,7 +30,7 @@ const userController = {
         return res.status(401).json({ message: 'Tài khoản này chưa thiết lập mật khẩu, vui lòng liên hệ admin' });
       }
 
-      const isMatch = await bcrypt.compare(password, member.password);
+      const isMatch = await checkPassword(password, member.password);
       if (!isMatch) {
         return res.status(401).json({ message: 'Mật khẩu không chính xác' });
       }
@@ -143,13 +143,12 @@ const userController = {
         return res.status(404).json({ message: 'User not found' });
       }
 
-      const isMatch = await bcrypt.compare(oldPassword, member.password);
+      const isMatch = await checkPassword(oldPassword, member.password);
       if (!isMatch) {
         return res.status(400).json({ message: 'Mật khẩu cũ không chính xác' });
       }
 
-      const salt = await bcrypt.genSalt(10);
-      member.password = await bcrypt.hash(newPassword, salt);
+      member.password = await hashPassword(newPassword);
       member.isFirstLogin = false; // đánh dấu đã đổi mật khẩu
       await member.save();
 
